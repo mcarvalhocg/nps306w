@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel NPS306W</title>
+<style>
+/* Painel de bancada ao vivo: 3 medidores (tensão, corrente, potência) + sparklines, lendo o Pico pela Web Serial */
+:root {
+  --bg:#EEF1F4; --panel:#FFFFFF; --ink:#16202B; --muted:#5C6B7A; --line:#D6DDE4;
+  --v:#2F6FED; --i:#E08500; --p:#17A07A; --bad:#D23B3B; --ok:#17A07A;
+  --mono:"SFMono-Regular",ui-monospace,"JetBrains Mono",Consolas,monospace;
+  --sans:system-ui,"Segoe UI",Roboto,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{ --bg:#0D1218; --panel:#161F28; --ink:#E7EDF2; --muted:#93A2B1; --line:#263340;
+    --v:#5B9BFF; --i:#F2A740; --p:#35C79B; --bad:#FF6B6B; color-scheme:dark; }
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--sans);
+  padding:clamp(14px,3vw,28px);}
+.wrap{max-width:1000px;margin:0 auto;display:grid;gap:20px}
+
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px}
+h1{font-size:1.35rem;margin:0;font-weight:700;letter-spacing:.2px}
+h1 small{display:block;font-weight:500;font-size:.8rem;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;margin-top:2px}
+.spacer{flex:1 1 auto}
+
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+button{font:600 14px var(--sans);padding:9px 16px;border-radius:9px;border:1px solid var(--line);
+  background:var(--panel);color:var(--ink);cursor:pointer}
+button.primary{background:var(--v);border-color:var(--v);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+select{font:500 14px var(--sans);padding:8px 10px;border-radius:9px;border:1px solid var(--line);
+  background:var(--panel);color:var(--ink)}
+.status{display:inline-flex;align-items:center;gap:8px;font-size:.9rem;color:var(--muted)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.dot.on{background:var(--ok)} .dot.off{background:var(--bad)}
+
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 18px 12px;
+  display:grid;gap:8px}
+.tile .lab{font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.tile .val{font:700 clamp(2.6rem,9vw,3.6rem)/1 var(--mono);font-variant-numeric:tabular-nums;
+  display:flex;align-items:baseline;gap:.15em}
+.tile .unit{font:600 1.1rem var(--sans);color:var(--muted)}
+.tile.v{border-top:3px solid var(--v)} .tile.v .val{color:var(--v)}
+.tile.i{border-top:3px solid var(--i)} .tile.i .val{color:var(--i)}
+.tile.p{border-top:3px solid var(--p)} .tile.p .val{color:var(--p)}
+.tile canvas{width:100%;height:56px;display:block}
+
+.meta{display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--muted);font-size:.86rem;
+  font-variant-numeric:tabular-nums}
+.meta b{color:var(--ink);font-weight:600}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid var(--line);
+  border-radius:999px;font-size:.8rem;font-family:var(--mono)}
+
+.rec{display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:var(--panel);
+  border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.rec .n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.note{color:var(--muted);font-size:.86rem;line-height:1.5}
+.err{background:color-mix(in srgb,var(--bad) 14%,var(--panel));border:1px solid var(--bad);
+  color:var(--bad);border-radius:10px;padding:12px 14px;font-size:.9rem}
+[hidden]{display:none!important}
+a.dl{color:var(--v);font-weight:600;text-decoration:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>NPS306W <small>monitor de bancada</small></h1>
+    <span class="spacer"></span>
+    <div class="bar">
+      <select id="intv" title="Intervalo de amostragem">
+        <option value="250">4×/s (250 ms)</option>
+        <option value="500" selected>2×/s (500 ms)</option>
+        <option value="1000">1×/s (1 s)</option>
+      </select>
+      <button id="connect" class="primary">Conectar</button>
+      <span class="status"><span id="dot" class="dot"></span><span id="st">desligado</span></span>
+    </div>
+  </header>
+
+  <div id="err" class="err" hidden></div>
+
+  <div class="grid">
+    <div class="tile v">
+      <div class="lab">Tensão</div>
+      <div class="val"><span id="vv">—</span><span class="unit">V</span></div>
+      <canvas id="cv" width="300" height="56"></canvas>
+    </div>
+    <div class="tile i">
+      <div class="lab">Corrente</div>
+      <div class="val"><span id="iv">—</span><span class="unit">A</span></div>
+      <canvas id="ci" width="300" height="56"></canvas>
+    </div>
+    <div class="tile p">
+      <div class="lab">Potência</div>
+      <div class="val"><span id="pv">—</span><span class="unit">W</span></div>
+      <canvas id="cp" width="300" height="56"></canvas>
+    </div>
+  </div>
+
+  <div class="meta">
+    <span>amostras <b id="count">0</b></span>
+    <span>taxa <b id="rate">—</b>/s</span>
+    <span>tempo <b id="elapsed">00:00</b></span>
+    <span>última <b id="last">—</b></span>
+    <span class="chip" id="ind" title="byte indicador do display (status CC/CV?)">ind —</span>
+  </div>
+
+  <div class="rec">
+    <button id="rec">● Gravar CSV</button>
+    <span class="n"><b id="rows">0</b> linhas</span>
+    <a id="dl" class="dl" hidden href="#">Baixar CSV</a>
+    <button id="clear">Limpar</button>
+    <span class="spacer"></span>
+    <span class="note">O CSV guarda data/hora, V, I, P e o indicador.</span>
+  </div>
+
+  <p class="note" id="help">
+    Abra este arquivo no <b>Chrome</b> ou <b>Edge</b>. Clique em <b>Conectar</b> e escolha a porta
+    <b>NPS306W</b> (ou a COM do Pico). Feche qualquer outro programa que esteja usando a porta.
+  </p>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  const $=id=>document.getElementById(id);
+  const RE=/^L\s+(\d+)\s+V=(\S+)\s+I=(\S+)\s+P=(\S+)\s+X=(\S+)/;
+  const CAP=240;                       // pontos guardados por sparkline
+  const hist={v:[],i:[],p:[]};
+  let port=null, reader=null, keep=false, connected=false;
+  let count=0, t0=0, lastStamps=[], csv=[], recording=false;
+
+  function showErr(m){ const e=$("err"); if(!m){e.hidden=true;return;} e.hidden=false; e.textContent=m; }
+
+  function setConn(on){
+    connected=on;
+    $("dot").className="dot "+(on?"on":"off");
+    $("st").textContent=on?"conectado":"desligado";
+    $("connect").textContent=on?"Desconectar":"Conectar";
+    $("connect").classList.toggle("primary",!on);
+  }
+
+  // ---- sparkline ----
+  function spark(cv,data,color){
+    const c=cv.getContext("2d"), W=cv.width, H=cv.height;
+    c.clearRect(0,0,W,H);
+    if(data.length<2) return;
+    const d=data.slice(-CAP);
+    let mn=Math.min(...d), mx=Math.max(...d);
+    if(mx-mn<1e-6){ mx=mn+1; mn-=1; }
+    const pad=(mx-mn)*0.15; mn-=pad; mx+=pad;
+    const x=k=>k/(d.length-1)*(W-4)+2;
+    const y=val=>H-4-((val-mn)/(mx-mn))*(H-8);
+    // área
+    c.beginPath(); c.moveTo(x(0),H);
+    d.forEach((val,k)=>c.lineTo(x(k),y(val)));
+    c.lineTo(x(d.length-1),H); c.closePath();
+    c.fillStyle=color+"22"; c.fill();
+    // linha
+    c.beginPath(); d.forEach((val,k)=>k?c.lineTo(x(k),y(val)):c.moveTo(x(k),y(val)));
+    c.strokeStyle=color; c.lineWidth=2; c.lineJoin="round"; c.stroke();
+    // ponto final
+    c.beginPath(); c.arc(x(d.length-1),y(d[d.length-1]),3,0,7); c.fillStyle=color; c.fill();
+  }
+  function redraw(){
+    spark($("cv"),hist.v,getVar("--v"));
+    spark($("ci"),hist.i,getVar("--i"));
+    spark($("cp"),hist.p,getVar("--p"));
+  }
+  function getVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+
+  function push(arr,val){ arr.push(val); if(arr.length>CAP*2) arr.splice(0,arr.length-CAP*2); }
+  function fmt(x,d){ return isFinite(x)?x.toFixed(d):"—"; }
+  function pad2(n){ return String(n).padStart(2,"0"); }
+
+  function onLine(line){
+    const m=line.match(RE); if(!m) return;
+    const now=Date.now();
+    const v=parseFloat(m[2]), i=parseFloat(m[3]), p=parseFloat(m[4]), x=m[5];
+    if(isFinite(v)) push(hist.v,v);
+    if(isFinite(i)) push(hist.i,i);
+    if(isFinite(p)) push(hist.p,p);
+    $("vv").textContent=fmt(v,1);
+    $("iv").textContent=fmt(i,2);
+    $("pv").textContent=fmt(p,1);
+    $("ind").textContent="ind "+x;
+    count++; $("count").textContent=count;
+    $("last").textContent=new Date(now).toLocaleTimeString("pt-BR");
+    lastStamps.push(now); lastStamps=lastStamps.filter(t=>now-t<2000);
+    $("rate").textContent=lastStamps.length>1?(lastStamps.length/2).toFixed(1):"—";
+    const s=Math.floor((now-t0)/1000); $("elapsed").textContent=pad2(s/60|0)+":"+pad2(s%60);
+    if(recording){
+      csv.push([new Date(now).toISOString(),fmt(v,1),fmt(i,2),fmt(p,1),x].join(","));
+      $("rows").textContent=csv.length;
+    }
+    redraw();
+  }
+
+  async function sendCmd(text){
+    if(!port||!port.writable) return;
+    const w=port.writable.getWriter();
+    try{ await w.write(new TextEncoder().encode(text)); } finally{ w.releaseLock(); }
+  }
+
+  async function connect(){
+    if(!("serial" in navigator)){ showErr("Este navegador não tem Web Serial. Use o Chrome ou o Edge no computador."); return; }
+    showErr("");
+    try{
+      port=await navigator.serial.requestPort();
+      await port.open({baudRate:115200});
+      try{ await port.setSignals({dataTerminalReady:true,requestToSend:true}); }catch(e){}
+      await sendCmd("\r"); await new Promise(r=>setTimeout(r,200));
+      await sendCmd("log "+$("intv").value+"\r");
+      keep=true; t0=Date.now(); count=0; lastStamps=[];
+      setConn(true); readLoop();
+    }catch(e){
+      if(e&&e.name==="NotFoundError"){ return; }      // usuário cancelou o seletor
+      showErr("Falha ao conectar: "+(e&&e.message||e));
+    }
+  }
+
+  async function readLoop(){
+    const dec=new TextDecoder(); let buf="";
+    try{
+      reader=port.readable.getReader();
+      while(keep){
+        const {value,done}=await reader.read();
+        if(done) break;
+        buf+=dec.decode(value,{stream:true});
+        let k; while((k=buf.indexOf("\n"))>=0){ onLine(buf.slice(0,k).replace(/\r$/,"")); buf=buf.slice(k+1); }
+      }
+    }catch(e){ /* cancelado */ }
+    finally{ try{reader.releaseLock();}catch(e){} }
+  }
+
+  async function disconnect(){
+    keep=false;
+    try{ await sendCmd("\r"); }catch(e){}           // para o 'log' no Pico
+    try{ if(reader) await reader.cancel(); }catch(e){}
+    try{ await port.close(); }catch(e){}
+    port=null; reader=null; setConn(false);
+  }
+
+  $("connect").onclick=()=>connected?disconnect():connect();
+  $("intv").onchange=async()=>{ if(connected){ await sendCmd("\r"); await new Promise(r=>setTimeout(r,150)); await sendCmd("log "+$("intv").value+"\r"); } };
+
+  $("rec").onclick=function(){
+    recording=!recording;
+    this.textContent=(recording?"⏸ Pausar":"● Gravar")+" CSV";
+    this.style.color=recording?"var(--bad)":"";
+    if(recording && csv.length===0) $("dl").hidden=true;
+  };
+  $("clear").onclick=function(){
+    csv=[]; count=0; hist.v.length=hist.i.length=hist.p.length=0;
+    $("rows").textContent=0; $("count").textContent=0; $("dl").hidden=true; redraw();
+  };
+  $("dl").onclick=function(ev){
+    ev.preventDefault();
+    const head="datahora,tensao_V,corrente_A,potencia_W,indicador\n";
+    const blob=new Blob([head+csv.join("\n")+"\n"],{type:"text/csv"});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");
+    a.href=url; a.download="nps306w-"+new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")+".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  // mostra o link de baixar quando há linhas
+  setInterval(()=>{ $("dl").hidden = csv.length===0; },800);
+
+  setConn(false); redraw();
+  window.addEventListener("resize",redraw);
+})();
+</script>
+</body>
+</html>

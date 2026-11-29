@@ -1,0 +1,15 @@
+# Build do Pico (gerado)
+build/
+*.log
+
+# Objetos/intermediários
+*.o
+*.obj
+*.elf
+*.map
+*.bin
+
+# Sistema
+Thumbs.db
+desktop.ini
+.DS_Store
